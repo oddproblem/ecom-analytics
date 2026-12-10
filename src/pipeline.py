@@ -36,6 +36,71 @@ def haversine_np(lat1, lon1, lat2, lon2):
     return km
 
 
+SELLER_PRIOR_DELAYS = 1.0   # Bayesian smoothing: (delays + 1) / (resolved_orders + 15)
+SELLER_PRIOR_ORDERS = 15.0  # prior mean = 1/15 = 0.067, close to the global delay rate
+
+
+def time_aware_seller_delay_rate(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Point-in-time seller delay rate.
+
+    An order's outcome (late or on time) only becomes known when it is delivered. For an
+    order placed at time t, the feature uses the seller's orders whose
+    order_delivered_customer_date is strictly before t. The order's own label and every
+    later outcome are excluded, so the feature is available at prediction time.
+
+    Returns a frame with order_id, seller_historical_delay_rate and seller_resolved_orders.
+    """
+    events = (
+        df[["seller_id", "order_delivered_customer_date", "is_delayed"]]
+        .dropna(subset=["order_delivered_customer_date"])
+        .sort_values("order_delivered_customer_date", kind="mergesort")
+        .reset_index(drop=True)
+    )
+    events["cum_orders"] = events.groupby("seller_id").cumcount() + 1
+    events["cum_delays"] = events.groupby("seller_id")["is_delayed"].cumsum()
+
+    queries = (
+        df[["order_id", "seller_id", "order_purchase_timestamp"]]
+        .sort_values("order_purchase_timestamp", kind="mergesort")
+        .reset_index(drop=True)
+    )
+    merged = pd.merge_asof(
+        queries,
+        events[["seller_id", "order_delivered_customer_date", "cum_orders", "cum_delays"]],
+        left_on="order_purchase_timestamp",
+        right_on="order_delivered_customer_date",
+        by="seller_id",
+        direction="backward",
+        allow_exact_matches=False,
+    )
+    resolved = merged["cum_orders"].fillna(0.0)
+    delays = merged["cum_delays"].fillna(0.0)
+    out = pd.DataFrame(
+        {
+            "order_id": merged["order_id"],
+            "seller_historical_delay_rate": (
+                (delays + SELLER_PRIOR_DELAYS) / (resolved + SELLER_PRIOR_ORDERS)
+            ).round(4),
+            "seller_resolved_orders": resolved.astype(int),
+        }
+    )
+    return out
+
+
+def leaky_seller_delay_rate(df: pd.DataFrame) -> pd.Series:
+    """
+    The ORIGINAL (leaky) feature, kept only to reproduce the leakage audit.
+
+    It averages is_delayed over ALL of a seller's orders, including the order being
+    predicted and orders that happen after it (and orders in the test set).
+    Do not use it for training.
+    """
+    stats = df.groupby("seller_id")["is_delayed"].agg(["sum", "count"])
+    rate = ((stats["sum"] + SELLER_PRIOR_DELAYS) / (stats["count"] + SELLER_PRIOR_ORDERS)).round(4)
+    return df["seller_id"].map(rate).fillna(0.065)
+
+
 def load_raw_datasets():
     """Load raw CSV datasets from data/raw/."""
     print("[INFO] Loading raw CSV files...")
@@ -242,24 +307,12 @@ def build_analytical_feature_store():
     df["is_holiday_season"] = df["purchase_month"].isin([11, 12]).astype(int)
     df["payment_installments"] = 1  # default baseline
 
-    # Historical seller SLA reliability rate (leave-one-out or expanding mean)
-    seller_delay_stats = (
-        df.groupby("seller_id")["is_delayed"]
-        .agg(seller_orders="count", seller_delay_sum="sum")
-        .reset_index()
-    )
-    # Smoothed Bayesian delay rate: (delays + 1) / (orders + 10)
-    seller_delay_stats["seller_historical_delay_rate"] = (
-        (seller_delay_stats["seller_delay_sum"] + 1)
-        / (seller_delay_stats["seller_orders"] + 15)
-    ).round(4)
-
-    df = df.merge(
-        seller_delay_stats[["seller_id", "seller_historical_delay_rate"]],
-        on="seller_id",
-        how="left",
-    )
-    df["seller_historical_delay_rate"] = df["seller_historical_delay_rate"].fillna(0.065)
+    # Historical seller SLA reliability rate, point-in-time correct.
+    # For each order, only outcomes of the seller's EARLIER orders that had already been
+    # delivered (so their late/on-time label was observable) before this order was placed
+    # are counted. See time_aware_seller_delay_rate() and the "Leakage audit" in README.md.
+    seller_feats = time_aware_seller_delay_rate(df)
+    df = df.merge(seller_feats, on="order_id", how="left")
 
     # Sort by purchase timestamp
     df = df.sort_values("order_purchase_timestamp").reset_index(drop=True)

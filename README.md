@@ -102,31 +102,56 @@ Raw CSV Data (Olist Dataset — 96,470 orders)
 
 ## Model Performance
 
-| Metric | Value |
-|---|---|
-| ROC-AUC | 0.8547 |
-| Precision-Recall AUC | 0.4869 |
-| Decision threshold (cost-optimal) | 0.7539 |
-| Precision at threshold | 44.2% |
-| Recall at threshold | 49.5% |
-| Projected concession savings (test set) | $6,781.25 |
-| Test partition | 19,294 shipments |
+All numbers come from `python -m src.model` and are saved in `models/model_metrics.json`.
 
-The decision threshold was set to maximize expected savings — not F1 score. At the operating point of 0.7539, catching a true positive saves ~$12.50 in customer concession cost; a false positive costs a small amount of intervention overhead. The threshold is tuned to the point where the expected value of acting on a flagged order is still positive.
+Evaluation is **out-of-time**. Orders are sorted by purchase timestamp. The oldest 65,599 (Sep 2016 to Apr 2018) train the model. The next 11,577 (Apr to May 2018) are a validation slice used only to pick the decision threshold and whether to keep `purchase_month`. The newest 19,294 (May to Aug 2018) are the test set, touched once.
+
+Two models answer two different questions:
+
+| Prediction point | What is known | ROC-AUC | PR-AUC | Precision | Recall |
+|---|---|---|---|---|---|
+| `at_purchase` | Order placed: route, freight, product, promised window, seller's delivered history | 0.587 | 0.066 | 6.5% | 14.7% |
+| `at_handoff` (dashboard default) | Adds approval delay and the seller's carrier handoff lag | **0.722** | **0.252** | 14.5% | 40.9% |
+
+The test set's late-delivery rate is 5.3%, so a random flag would be right 5.3% of the time. The at-handoff model's PR-AUC of 0.252 is 4.8x that base rate; the at-purchase model's 0.066 is 1.3x. Precision and recall are at the F1-maximising threshold chosen on the validation slice (0.732 at handoff).
+
+Most of the usable signal arrives at carrier handoff, not at checkout. The at-purchase model also drifts: its validation ROC-AUC was 0.723 but its test ROC-AUC is 0.587. The test period has fewer late deliveries (5.3%) than training (about 8%), so a model trained on 2017 conditions over-flags mid-2018 orders. `purchase_month` lowered validation AUC for both models (for example 0.802 to 0.748 at handoff), so both models drop it.
+
+**Business impact is a scenario estimate, not a measurement.** At handoff the model catches 418 of the test set's 1,021 late orders (with 2,465 false alarms). If each late order costs a $12.50 concession and a proactive action fixes 70% of them (both assumptions), that is about $3,658 avoided across the test period. Neither assumption has been validated.
+
+---
+
+## Leakage audit
+
+The first version of this project reported ROC-AUC 0.855. That number was inflated by three leaks, all fixed now:
+
+| Leak | What it did | Fix |
+|---|---|---|
+| Seller delay rate over all orders | `seller_historical_delay_rate` averaged `is_delayed` over every order of the seller, including the order being predicted and every later order (test set included) | Point-in-time feature: only the seller's earlier orders that were already **delivered** before this order was placed count (`time_aware_seller_delay_rate` in `src/pipeline.py`) |
+| Random split | A random stratified 80/20 split mixed 2018 orders into training, so the model saw the future | Out-of-time split by purchase timestamp |
+| Threshold tuned on the test set | The F1-optimal threshold was chosen on the same rows it was scored on | Threshold chosen on a separate validation slice from the training period |
+
+| Setup | Test ROC-AUC | Test PR-AUC |
+|---|---|---|
+| Original (all three leaks; reproduced by `reproduce_legacy_leaky()` in `src/model.py`) | 0.855 | 0.487 |
+| Fixed, at handoff | 0.722 | 0.252 |
+| Fixed, at purchase | 0.587 | 0.066 |
+
+How it was found: the code comment promised a "leave-one-out or expanding mean", but the code computed a plain groupby mean over all orders. `tests/test_leakage.py` now guards the fix. It checks that an order's own label cannot change its own feature, that undelivered history is not counted, that each seller's first order sees only the prior, and that the split is strictly time-ordered.
 
 ---
 
 ## Feature Importance
 
-The top five predictive features by permutation importance on the held-out test partition:
+Top five features of the at-handoff model by permutation importance (drop in ROC-AUC) on the test set:
 
-| Feature | Interpretation |
-|---|---|
-| Promised SLA Window (days) | Sellers who commit to aggressive timelines without the carrier network to support them are the primary driver of failure |
-| Calendar Month | Peak season (Nov-Jan) and off-season capacity fluctuations create systematic delay spikes |
-| Seller Dispatch Lead Time | Every 24-hour delay in first-mile handoff raises cumulative failure probability by ~22% |
-| Merchant Historical Delay Index | Past behavior predicts future performance; high-delay sellers rarely self-correct |
-| Haversine Distance | Longer routes require multi-leg hub transfers and accumulate variance at each handoff point |
+| Feature | Importance | Interpretation |
+|---|---|---|
+| Promised SLA window (days) | 0.235 | Short promised windows are the single biggest driver of breaches |
+| Customer state | 0.072 | Remote destination states (North and Northeast Brazil) are late far more often |
+| Carrier handoff lag (days) | 0.042 | Slow first-mile handoff eats into the promised window |
+| Haversine distance | 0.026 | Longer routes add hub transfers and variance |
+| Items in order | 0.017 | Multi-item orders are slower to fulfil |
 
 ---
 
@@ -206,11 +231,14 @@ pip install -r requirements.txt
 # 3. Download the Olist dataset from Kaggle and place CSV files in:
 #    data/raw/
 
-# 4. Build the feature store
+# 4. Build the feature store (point-in-time seller features)
 python -m src.pipeline
 
-# 5. Train the model
+# 5. Train both prediction-point models and reproduce the leakage audit
 python -m src.model
+
+# Run the tests (includes the leakage tests)
+pytest -q tests
 
 # 6. (Optional) Add your OpenRouter API key for AI diagnostics
 #    Create .streamlit/secrets.toml and add:
@@ -262,4 +290,4 @@ scikit-learn is pinned to an exact version because the `.joblib` model artifact 
 
 ## Author
 
-[oddproblem](https://github.com/oddproblem) — argha.saha18@gmail.com
+[Argha Saha](https://github.com/oddproblem) — arghasaha.dev@gmail.com

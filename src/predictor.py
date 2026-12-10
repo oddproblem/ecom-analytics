@@ -52,6 +52,7 @@ class DeliveryDelayPredictor:
             "approval_delay_hours": 1.5,
             "carrier_handoff_lag_days": 2.5,
             "seller_historical_delay_rate": 0.07,
+            "seller_resolved_orders": 20,
             "items_count": 1,
             "is_same_state": 1,
             "customer_state": "SP",

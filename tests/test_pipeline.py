@@ -37,9 +37,15 @@ def test_model_artifact_and_performance():
     assert MODEL_ARTIFACT_PATH.exists(), f"Model artifact missing at {MODEL_ARTIFACT_PATH}"
     predictor = DeliveryDelayPredictor()
     
-    # Test ROC-AUC benchmark for Amazon Data Science standard (> 0.80)
-    roc_auc = predictor.metrics.get("roc_auc", 0)
-    assert roc_auc >= 0.80, f"Model ROC-AUC {roc_auc} fell below 0.80 benchmark"
+    # Out-of-time ROC-AUC of the at-handoff model (honest, leakage-free). The old 0.80 bar
+    # was only reachable with target leakage; see "Leakage audit" in README.md.
+    m = predictor.metrics
+    assert m.get("prediction_point") == "at_handoff"
+    assert m["roc_auc"] >= 0.65, f"Model ROC-AUC {m['roc_auc']} fell below 0.65"
+    # Both prediction points and the reproduced leaky baseline are recorded.
+    assert set(m["prediction_points"]) == {"at_purchase", "at_handoff"}
+    assert m["legacy_leaky"]["roc_auc"] > m["roc_auc"]
+    assert m["business_impact"]["is_scenario_estimate"] is True
 
 
 def test_inference_latency_and_output():

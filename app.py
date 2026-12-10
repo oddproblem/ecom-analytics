@@ -206,7 +206,7 @@ ai_status = "AI Engine: Active" if _ai_available else "AI Engine: Offline (Heuri
 st.sidebar.markdown(f"- **System Status:** `ONLINE`")
 st.sidebar.markdown(f"- **{ai_status}**")
 st.sidebar.markdown(f"- **Classifier:** `HistGradientBoosting`")
-st.sidebar.markdown(f"- **Validation ROC-AUC:** `{metrics['roc_auc']:.4f}`")
+st.sidebar.markdown(f"- **Out-of-time test ROC-AUC:** `{metrics['roc_auc']:.4f}`")
 st.sidebar.markdown(f"- **Precision-Recall AUC:** `{metrics['pr_auc']:.4f}`")
 st.sidebar.markdown(f"- **Decision Threshold:** `{metrics['optimal_threshold']:.4f}`")
 st.sidebar.markdown(f"- **Test Partition:** `{metrics['test_sample_size']:,} shipments`")
@@ -526,6 +526,7 @@ with tab_xai:
             "purchase_month": "Calendar Month (Seasonality)",
             "carrier_handoff_lag_days": "Seller Dispatch Lead Time",
             "seller_historical_delay_rate": "Merchant Historical Delay Index",
+            "seller_resolved_orders": "Merchant Delivered-Order History",
             "customer_state": "Destination State Code",
             "distance_km": "Haversine Distance (km)",
             "is_same_state": "Intra-State Corridor Flag",
@@ -591,7 +592,7 @@ with tab_xai:
         step=0.05,
     )
     st.caption(
-        f"Selected Operating Point: {threshold_slider:.2f} | At the cost-optimized threshold of {metrics['optimal_threshold']:.4f}, the classifier attains {metrics['recall_at_optimal']*100:.1f}% sensitivity on delayed shipments at {metrics['precision_at_optimal']*100:.1f}% precision, preventing an estimated ${metrics['business_impact']['concessions_saved_usd']:,.2f} in concession costs on the test partition."
+        f"Selected Operating Point: {threshold_slider:.2f} | At the cost-optimized threshold of {metrics['optimal_threshold']:.4f}, the classifier attains {metrics['recall_at_optimal']*100:.1f}% sensitivity on delayed shipments at {metrics['precision_at_optimal']*100:.1f}% precision, which in a scenario estimate (assumed concession cost and 70% mitigation rate, not measured) corresponds to ${metrics['business_impact']['concessions_saved_usd']:,.2f} in avoided concessions on the test partition."
     )
 
 
@@ -748,7 +749,7 @@ st.markdown(
             <div>
                 &copy; 2026 <b>oddproblem</b>. All rights reserved. |
                 <a href="https://github.com/oddproblem/ecom-analytics" target="_blank">GitHub Repository</a> |
-                <a href="mailto:argha.saha18@gmail.com">Contact: argha.saha18@gmail.com</a>
+                <a href="mailto:arghasaha.dev@gmail.com">Contact: arghasaha.dev@gmail.com</a>
             </div>
         </div>
     </div>
